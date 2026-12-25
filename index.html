@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mini SimCity 3D</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #87CEEB;
+            user-select: none;
+        }
+        #ui {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            background: rgba(20, 25, 35, 0.85);
+            color: white;
+            padding: 15px 20px;
+            border-radius: 10px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+            backdrop-filter: blur(5px);
+        }
+        #ui h1 {
+            margin: 0 0 10px 0;
+            font-size: 18px;
+            color: #4db8ff;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+        .stat {
+            font-size: 15px;
+            margin: 5px 0;
+            display: flex;
+            justify-content: space-between;
+            gap: 20px;
+        }
+        #toolbar {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 10px;
+            background: rgba(20, 25, 35, 0.85);
+            padding: 10px 15px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+        }
+        button {
+            background: #2c3545;
+            color: white;
+            border: 2px solid transparent;
+            padding: 10px 15px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: bold;
+            font-size: 14px;
+            transition: all 0.2s;
+        }
+        button:hover {
+            background: #3d495e;
+        }
+        button.active {
+            border-color: #4db8ff;
+            background: #1e3a5f;
+        }
+        #controls-hint {
+            position: absolute;
+            top: 15px;
+            right: 15px;
+            background: rgba(20, 25, 35, 0.75);
+            color: #ddd;
+            padding: 10px 15px;
+            border-radius: 8px;
+            font-size: 12px;
+            line-height: 1.5;
+        }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+
+    <div id="ui">
+        <h1>SimCity 3D</h1>
+        <div class="stat"><span>💰 Budget :</span> <strong id="budget">5000 $</strong></div>
+        <div class="stat"><span>👥 Population :</span> <strong id="pop">0</strong></div>
+    </div>
+
+    <div id="controls-hint">
+        <strong>Contrôles :</strong><br>
+        • Clic gauche : Construire / Détruire<br>
+        • Clic droit + Glisser : Tourner la caméra<br>
+        • Molette : Zoomer / Dézoomer
+    </div>
+
+    <div id="toolbar">
+        <button class="active" onclick="selectTool('road', 50, this)">🛣️ Route (50$)</button>
+        <button onclick="selectTool('house', 200, this)">🏠 Maison (200$)</button>
+        <button onclick="selectTool('building', 500, this)">🏢 Immeuble (500$)</button>
+        <button onclick="selectTool('park', 100, this)">🌳 Parc (100$)</button>
+        <button onclick="selectTool('bulldoze', 20, this)">🚜 Détruire (20$)</button>
+    </div>
+
+    <script>
+        // --- PARAMÈTRES DU JEU ---
+        const GRID_SIZE = 16;
+        const TILE_SIZE = 4;
+        let budget = 5000;
+        let population = 0;
+        let currentTool = 'road';
+        let currentCost = 50;
+
+        // Structures de données
+        const grid = Array(GRID_SIZE).fill(null).map(() => Array(GRID_SIZE).fill(null));
+        const meshes = Array(GRID_SIZE).fill(null).map(() => Array(GRID_SIZE).fill(null));
+        const cars = [];
+        const pedestrians = [];
+
+        // --- INITIALISATION THREE.JS ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        scene.fog = new THREE.FogExp2(0x87CEEB, 0.008);
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(45, 45, 45);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        // Clic gauche réservé à la construction, clic droit pour tourner la caméra
+        controls.mouseButtons = { LEFT: -1, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
+        controls.maxPolarAngle = Math.PI / 2 - 0.05;
+
+        // --- LUMIÈRES ---
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(50, 80, 30);
+        dirLight.castShadow = true;
+        dirLight.shadow.mapSize.width = 2048;
+        dirLight.shadow.mapSize.height = 2048;
+        dirLight.shadow.camera.near = 0.5;
+        dirLight.shadow.camera.far = 200;
+        const d = 50;
+        dirLight.shadow.camera.left = -d;
+        dirLight.shadow.camera.right = d;
+        dirLight.shadow.camera.top = d;
+        dirLight.shadow.camera.bottom = -d;
+        scene.add(dirLight);
+
+        // --- SOL ET GRILLE ---
+        const mapDimension = GRID_SIZE * TILE_SIZE;
+        const groundGeo = new THREE.BoxGeometry(mapDimension, 2, mapDimension);
+        const groundMat = new THREE.MeshLambertMaterial({ color: 0x4caf50 });
+        const ground = new THREE.Mesh(groundGeo, groundMat);
+        ground.position.y = -1;
+        ground.receiveShadow = true;
+        scene.add(ground);
+
+        const gridHelper = new THREE.GridHelper(mapDimension, GRID_SIZE, 0x000000, 0x000000);
+        gridHelper.material.opacity = 0.15;
+        gridHelper.material.transparent = true;
+        gridHelper.position.y = 0.01;
+        scene.add(gridHelper);
+
+        // Curseur de sélection
+        const cursorGeo = new THREE.BoxGeometry(TILE_SIZE, 0.2, TILE_SIZE);
+        const cursorMat = new THREE.MeshBasicMaterial({ color: 0xffff00, opacity: 0.5, transparent: true });
+        const cursor = new THREE.Mesh(cursorGeo, cursorMat);
+        scene.add(cursor);
+
+        // --- CONVERSION COORDONNÉES ---
+        function gridToWorld(gx, gz) {
+            const offset = (GRID_SIZE * TILE_SIZE) / 2 - TILE_SIZE / 2;
+            return {
+                x: gx * TILE_SIZE - offset,
+                z: gz * TILE_SIZE - offset
+            };
+        }
+
+        function worldToGrid(wx, wz) {
+            const offset = (GRID_SIZE * TILE_SIZE) / 2;
+            const gx = Math.floor((wx + offset) / TILE_SIZE);
+            const gz = Math.floor((wz + offset) / TILE_SIZE);
+            if (gx >= 0 && gx < GRID_SIZE && gz >= 0 && gz < GRID_SIZE) {
+                return { gx, gz };
+            }
+            return null;
+        }
+
+        // --- CRÉATION DES BÂTIMENTS ---
+        function buildTile(gx, gz, type, free = false) {
+            if (grid[gx][gz] !== null) return;
+            if (!free && budget < currentCost) return;
+
+            if (!free) {
+                budget -= currentCost;
+                updateUI();
+            }
+
+            grid[gx][gz] = type;
+            const pos = gridToWorld(gx, gz);
+            const group = new THREE.Group();
+            group.position.set(pos.x, 0, pos.z);
+
+            if (type === 'road') {
+                const roadGeo = new THREE.BoxGeometry(TILE_SIZE, 0.1, TILE_SIZE);
+                const roadMat = new THREE.MeshLambertMaterial({ color: 0x333333 });
+                const road = new THREE.Mesh(roadGeo, roadMat);
+                road.position.y = 0.05;
+                road.receiveShadow = true;
+                group.add(road);
+
+                // Trottoirs
+                const sideGeo = new THREE.BoxGeometry(TILE_SIZE, 0.15, 0.4);
+                const sideMat = new THREE.MeshLambertMaterial({ color: 0x999999 });
+                const s1 = new THREE.Mesh(sideGeo, sideMat); s1.position.set(0, 0.075, TILE_SIZE/2 - 0.2);
+                const s2 = new THREE.Mesh(sideGeo, sideMat); s2.position.set(0, 0.075, -TILE_SIZE/2 + 0.2);
+                group.add(s1, s2);
+
+                // Faire apparaître une voiture ou un piéton aléatoirement
+                if (Math.random() < 0.35 && cars.length < 25) spawnCar(gx, gz);
+                if (Math.random() < 0.5 && pedestrians.length < 40) spawnPedestrian(gx, gz);
+
+            } else if (type === 'house') {
+                const body = new THREE.Mesh(
+                    new THREE.BoxGeometry(2.4, 2, 2.4),
+                    new THREE.MeshLambertMaterial({ color: Math.random() > 0.5 ? 0xf5deb3 : 0xffcccb })
+                );
+                body.position.y = 1;
+                body.castShadow = true;
+                body.receiveShadow = true;
+
+                const roof = new THREE.Mesh(
+                    new THREE.ConeGeometry(2, 1.5, 4),
+                    new THREE.MeshLambertMaterial({ color: 0xb22222 })
+                );
+                roof.position.y = 2.75;
+                roof.rotation.y = Math.PI / 4;
+                roof.castShadow = true;
+
+                group.add(body, roof);
+                population += 10;
+
+            } else if (type === 'building') {
+                const height = 5 + Math.random() * 7;
+                const body = new THREE.Mesh(
+                    new THREE.BoxGeometry(2.8, height, 2.8),
+                    new THREE.MeshLambertMaterial({ color: 0x607d8b })
+                );
+                body.position.y = height / 2;
+                body.castShadow = true;
+                body.receiveShadow = true;
+                group.add(body);
+                population += 50;
+
+            } else if (type === 'park') {
+                for (let i = 0; i < 3; i++) {
+                    const tree = new THREE.Group();
+                    const trunk = new THREE.Mesh(
+                        new THREE.CylinderGeometry(0.2, 0.2, 1),
+                        new THREE.MeshLambertMaterial({ color: 0x8b4513 })
+                    );
+                    trunk.position.y = 0.5;
+                    const leaves = new THREE.Mesh(
+                        new THREE.SphereGeometry(0.8, 8, 8),
+                        new THREE.MeshLambertMaterial({ color: 0x2e7d32 })
+                    );
+                    leaves.position.y = 1.4;
+                    leaves.castShadow = true;
+                    tree.add(trunk, leaves);
+                    tree.position.set((Math.random() - 0.5) * 2.2, 0, (Math.random() - 0.5) * 2.2);
+                    group.add(tree);
+                }
+            }
+
+            scene.add(group);
+            meshes[gx][gz] = group;
+            updateUI();
+        }
+
+        function bulldozeTile(gx, gz) {
+            if (grid[gx][gz] === null || budget < currentCost) return;
+            budget -= currentCost;
+            const type = grid[gx][gz];
+            if (type === 'house') population -= 10;
+            if (type === 'building') population -= 50;
+
+            scene.remove(meshes[gx][gz]);
+            meshes[gx][gz] = null;
+            grid[gx][gz] = null;
+            updateUI();
+        }
+
+        // --- VOITURES & PIÉTONS ---
+        function spawnCar(gx, gz) {
+            const carColors = [0xff0000, 0x0055ff, 0xffffff, 0xffaa00, 0x222222];
+            const car = new THREE.Mesh(
+                new THREE.BoxGeometry(0.8, 0.5, 1.4),
+                new THREE.MeshLambertMaterial({ color: carColors[Math.floor(Math.random() * carColors.length)] })
+            );
+            const pos = gridToWorld(gx, gz);
+            car.position.set(pos.x, 0.35, pos.z);
+            car.castShadow = true;
+            scene.add(car);
+
+            cars.push({
+                mesh: car,
+                gx: gx, gz: gz,
+                targetGx: gx, targetGz: gz,
+                speed: 0.04 + Math.random() * 0.03
+            });
+        }
+
+        function spawnPedestrian(gx, gz) {
+            const ped = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.15, 0.15, 0.7),
+                new THREE.MeshLambertMaterial({ color: Math.random() * 0xffffff })
+            );
+            const pos = gridToWorld(gx, gz);
+            ped.position.set(pos.x + 1.4, 0.45, pos.z + 1.4);
+            scene.add(ped);
+
+            pedestrians.push({
+                mesh: ped,
+                gx: gx, gz: gz,
+                targetGx: gx, targetGz: gz,
+                offset: (Math.random() > 0.5 ? 1.5 : -1.5),
+                speed: 0.015 + Math.random() * 0.01
+            });
+        }
+
+        function getNextRoad(gx, gz, currentGx, currentGz) {
+            const dirs = [[1,0], [-1,0], [0,1], [0,-1]];
+            const valid = [];
+            for (let [dx, dz] of dirs) {
+                const nx = gx + dx, nz = gz + dz;
+                if (nx >= 0 && nx < GRID_SIZE && nz >= 0 && nz < GRID_SIZE && grid[nx][nz] === 'road') {
+                    valid.push({ gx: nx, gz: nz });
+                }
+            }
+            if (valid.length === 0) return { gx, gz };
+            // Éviter le demi-tour si d'autres routes existent
+            const forward = valid.filter(v => !(v.gx === currentGx && v.gz === currentGz));
+            const pool = forward.length > 0 ? forward : valid;
+            return pool[Math.floor(Math.random() * pool.length)];
+        }
+
+        function updateEntities() {
+            // Mise à jour des voitures
+            cars.forEach(car => {
+                if (grid[car.gx][car.gz] !== 'road') {
+                    car.mesh.visible = false;
+                    return;
+                }
+                car.mesh.visible = true;
+                const targetPos = gridToWorld(car.targetGx, car.targetGz);
+                const dx = targetPos.x - car.mesh.position.x;
+                const dz = targetPos.z - car.mesh.position.z;
+                const dist = Math.hypot(dx, dz);
+
+                if (dist < 0.1) {
+                    const prevGx = car.gx, prevGz = car.gz;
+                    car.gx = car.targetGx;
+                    car.gz = car.targetGz;
+                    const next = getNextRoad(car.gx, car.gz, prevGx, prevGz);
+                    car.targetGx = next.gx;
+                    car.targetGz = next.gz;
+                } else {
+                    car.mesh.position.x += (dx / dist) * car.speed;
+                    car.mesh.position.z += (dz / dist) * car.speed;
+                    car.mesh.lookAt(targetPos.x, car.mesh.position.y, targetPos.z);
+                }
+            });
+
+            // Mise à jour des piétons
+            pedestrians.forEach(ped => {
+                if (grid[ped.gx][ped.gz] !== 'road') {
+                    ped.mesh.visible = false;
+                    return;
+                }
+                ped.mesh.visible = true;
+                const targetWorld = gridToWorld(ped.targetGx, ped.targetGz);
+                const tx = targetWorld.x + ped.offset;
+                const tz = targetWorld.z + ped.offset;
+                const dx = tx - ped.mesh.position.x;
+                const dz = tz - ped.mesh.position.z;
+                const dist = Math.hypot(dx, dz);
+
+                if (dist < 0.1) {
+                    const prevGx = ped.gx, prevGz = ped.gz;
+                    ped.gx = ped.targetGx;
+                    ped.gz = ped.targetGz;
+                    const next = getNextRoad(ped.gx, ped.gz, prevGx, prevGz);
+                    ped.targetGx = next.gx;
+                    ped.targetGz = next.gz;
+                } else {
+                    ped.mesh.position.x += (dx / dist) * ped.speed;
+                    ped.mesh.position.z += (dz / dist) * ped.speed;
+                }
+            });
+        }
+
+        // --- INTERACTION SOURIS ---
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+
+        window.addEventListener('mousemove', (e) => {
+            mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObject(ground);
+            if (intersects.length > 0) {
+                const cell = worldToGrid(intersects[0].point.x, intersects[0].point.z);
+                if (cell) {
+                    const pos = gridToWorld(cell.gx, cell.gz);
+                    cursor.position.set(pos.x, 0.1, pos.z);
+                    cursor.visible = true;
+                } else {
+                    cursor.visible = false;
+                }
+            }
+        });
+
+        window.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0 || e.target.tagName === 'BUTTON') return;
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObject(ground);
+            if (intersects.length > 0) {
+                const cell = worldToGrid(intersects[0].point.x, intersects[0].point.z);
+                if (cell) {
+                    if (currentTool === 'bulldoze') {
+                        bulldozeTile(cell.gx, cell.gz);
+                    } else {
+                        buildTile(cell.gx, cell.gz, currentTool);
+                    }
+                }
+            }
+        });
+
+        // --- INTERFACE & OUTILS ---
+        function selectTool(tool, cost, btn) {
+            currentTool = tool;
+            currentCost = cost;
+            document.querySelectorAll('#toolbar button').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            cursor.material.color.setHex(tool === 'bulldoze' ? 0xff0000 : 0xffff00);
+        }
+
+        function updateUI() {
+            document.getElementById('budget').innerText = budget + ' $';
+            document.getElementById('pop').innerText = population;
+        }
+
+        // --- GÉNÉRATION DE LA VILLE DE DÉPART ---
+        function initStarterCity() {
+            // Routes principales en croix et boucle
+            for (let i = 3; i <= 12; i++) {
+                buildTile(i, 7, 'road', true);
+                buildTile(7, i, 'road', true);
+                buildTile(i, 12, 'road', true);
+                buildTile(12, i, 'road', true);
+            }
+            // Quartiers résidentiels, immeubles et parcs
+            const preset = [
+                [5, 5, 'house'], [6, 5, 'house'], [5, 6, 'park'], [6, 6, 'house'],
+                [8, 8, 'building'], [9, 8, 'building'], [8, 9, 'park'], [9, 9, 'building'],
+                [10, 10, 'building'], [11, 10, 'house'], [10, 11, 'house'], [11, 11, 'park'],
+                [4, 8, 'house'], [4, 9, 'park'], [5, 8, 'house'], [8, 5, 'building']
+            ];
+            preset.forEach(([x, z, type]) => buildTile(x, z, type, true));
+        }
+
+        // Revenus passifs des impôts toutes les 5 secondes
+        setInterval(() => {
+            if (population > 0) {
+                budget += Math.floor(population * 0.5);
+                updateUI();
+            }
+        }, 5000);
+
+        // --- BOUCLE D'ANIMATION ---
+        function animate() {
+            requestAnimationFrame(animate);
+            updateEntities();
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        initStarterCity();
+        animate();
+    </script>
+</body>
+</html>

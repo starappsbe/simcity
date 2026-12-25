@@ -35,3 +35,7 @@ Téléchargez le dépôt et ouvrez `index.html` dans un navigateur récent. Il n
 ## Technique
 
 Tout le jeu (HTML, CSS et JavaScript) tient dans `index.html`. L'affichage 3D utilise [Three.js](https://threejs.org/) r128 et son module OrbitControls, chargés depuis jsDelivr.
+
+## Licence
+
+Ce projet est distribué sous [licence MIT](LICENSE).

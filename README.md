@@ -28,6 +28,10 @@ Toutes les 5 secondes, les impôts rapportent 0,50 $ par habitant.
 
 La ville est sauvegardée automatiquement dans votre navigateur. Elle n'est pas partagée entre navigateurs ou appareils, et disparaît si vous effacez les données du site. Le bouton **🔄 Nouvelle ville** permet de recommencer.
 
+### Partage
+
+Le bouton **🔗 Partager** copie un lien vers votre ville telle qu'elle est à cet instant. Ceux qui l'ouvrent peuvent la regarder, mais pas la modifier, et leur propre ville est conservée. La ville est contenue dans le lien lui-même : si vous la changez ensuite, partagez un nouveau lien.
+
 ## Lancer le jeu en local
 
 Téléchargez le dépôt et ouvrez `index.html` dans un navigateur récent. Il n'y a rien à installer, mais une connexion Internet est nécessaire pour charger Three.js.

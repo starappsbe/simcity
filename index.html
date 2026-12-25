@@ -37,11 +37,23 @@
             justify-content: space-between;
             gap: 20px;
         }
-        #new-city {
+        #ui button {
             width: 100%;
             margin-top: 8px;
             padding: 6px 10px;
             font-size: 12px;
+        }
+        #shared-banner {
+            display: none;
+        }
+        body.read-only .owner-only {
+            display: none !important;
+        }
+        body.read-only #shared-banner {
+            display: block;
+            margin-top: 10px;
+            font-size: 13px;
+            color: #ffd54f;
         }
         #toolbar {
             position: absolute;
@@ -94,17 +106,22 @@
         <h1>SimCity 3D</h1>
         <div class="stat"><span>💰 Budget :</span> <strong id="budget">5000 $</strong></div>
         <div class="stat"><span>👥 Population :</span> <strong id="pop">0</strong></div>
-        <button id="new-city" onclick="newCity()">🔄 Nouvelle ville</button>
+        <button id="share-city" class="owner-only" onclick="shareCity()">🔗 Partager</button>
+        <button id="new-city" class="owner-only" onclick="newCity()">🔄 Nouvelle ville</button>
+        <div id="shared-banner">
+            👁️ Ville partagée, en lecture seule
+            <button onclick="leaveSharedCity()">🏗️ Jouer ma ville</button>
+        </div>
     </div>
 
     <div id="controls-hint">
         <strong>Contrôles :</strong><br>
-        • Clic gauche : Construire / Détruire<br>
+        <span class="owner-only">• Clic gauche : Construire / Détruire<br></span>
         • Clic droit + Glisser : Tourner la caméra<br>
         • Molette : Zoomer / Dézoomer
     </div>
 
-    <div id="toolbar">
+    <div id="toolbar" class="owner-only">
         <button class="active" onclick="selectTool('road', 50, this)">🛣️ Route (50$)</button>
         <button onclick="selectTool('house', 200, this)">🏠 Maison (200$)</button>
         <button onclick="selectTool('building', 500, this)">🏢 Immeuble (500$)</button>
@@ -120,6 +137,7 @@
         let population = 0;
         let currentTool = 'road';
         let currentCost = 50;
+        let readOnly = false; // vrai quand on regarde une ville partagée
 
         // Structures de données
         const grid = Array(GRID_SIZE).fill(null).map(() => Array(GRID_SIZE).fill(null));
@@ -597,6 +615,7 @@
         const mouse = new THREE.Vector2();
 
         window.addEventListener('mousemove', (e) => {
+            if (readOnly) return;
             mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
             mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
 
@@ -615,7 +634,7 @@
         });
 
         window.addEventListener('pointerdown', (e) => {
-            if (e.button !== 0 || e.target.tagName === 'BUTTON') return;
+            if (readOnly || e.button !== 0 || e.target.tagName === 'BUTTON') return;
             raycaster.setFromCamera(mouse, camera);
             const intersects = raycaster.intersectObject(ground);
             if (intersects.length > 0) {
@@ -649,6 +668,7 @@
         const TILE_TYPES = ['road', 'house', 'building', 'park'];
 
         function saveCity() {
+            if (readOnly) return;
             const tiles = [];
             grid.forEach((column, gx) => column.forEach((type, gz) => {
                 if (type) tiles.push([gx, gz, type, seeds[gx][gz]]);
@@ -685,6 +705,96 @@
             location.reload();
         }
 
+        // --- PARTAGE EN LECTURE SEULE ---
+        // Toute la ville tient dans le lien, après le # : rien n'est envoyé à un serveur.
+        const SHARE_PREFIX = '#ville=';
+        const PUBLIC_URL = 'https://starappsbe.github.io/simcity/';
+
+        // Format : version (1 octet), budget (8), nombre de cases (2), puis par case : position (1), type (1), graine (4, sauf routes)
+        function encodeCity() {
+            const view = new DataView(new ArrayBuffer(11 + GRID_SIZE * GRID_SIZE * 6));
+            view.setUint8(0, 1);
+            view.setFloat64(1, budget);
+            view.setUint16(9, grid.flat().filter(Boolean).length);
+            let pos = 11;
+            grid.forEach((column, gx) => column.forEach((type, gz) => {
+                if (!type) return;
+                view.setUint8(pos++, gx * GRID_SIZE + gz);
+                view.setUint8(pos++, TILE_TYPES.indexOf(type));
+                if (type !== 'road') {
+                    view.setUint32(pos, seeds[gx][gz]);
+                    pos += 4;
+                }
+            }));
+            return btoa(String.fromCharCode(...new Uint8Array(view.buffer, 0, pos)))
+                .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        }
+
+        // Lève une erreur si le lien est abîmé ou incomplet
+        function decodeCity(text) {
+            const bytes = Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), ch => ch.charCodeAt(0));
+            const view = new DataView(bytes.buffer);
+            const city = { budget: view.getFloat64(1), tiles: [] };
+            if (view.getUint8(0) !== 1 || !Number.isFinite(city.budget)) throw new Error('format inconnu');
+            let pos = 11;
+            while (pos < bytes.length) {
+                const cell = view.getUint8(pos++);
+                const type = TILE_TYPES[view.getUint8(pos++)];
+                if (!type) throw new Error('type de case inconnu');
+                let seed = 0;
+                if (type !== 'road') {
+                    seed = view.getUint32(pos);
+                    pos += 4;
+                }
+                city.tiles.push([Math.floor(cell / GRID_SIZE), cell % GRID_SIZE, type, seed]);
+            }
+            if (city.tiles.length !== view.getUint16(9)) throw new Error('lien incomplet');
+            return city;
+        }
+
+        async function shareCity() {
+            // Un lien vers un fichier local ne marcherait que sur cet ordinateur
+            const base = location.protocol === 'file:' ? PUBLIC_URL : location.origin + location.pathname;
+            const url = base + SHARE_PREFIX + encodeCity();
+            const button = document.getElementById('share-city');
+            try {
+                await navigator.clipboard.writeText(url);
+                button.innerText = '✅ Lien copié !';
+                setTimeout(() => { button.innerText = '🔗 Partager'; }, 2500);
+            } catch (err) {
+                prompt('Copiez ce lien pour partager votre ville :', url);
+            }
+        }
+
+        // Renvoie true si le lien contient une ville partagée, affichée sans toucher à la sauvegarde
+        function loadSharedCity() {
+            if (!location.hash.startsWith(SHARE_PREFIX)) return false;
+            let city;
+            try {
+                city = decodeCity(location.hash.slice(SHARE_PREFIX.length));
+            } catch (err) {
+                console.warn('Lien de partage illisible :', err);
+                alert('Ce lien de partage est abîmé ou incomplet. Votre propre ville va s\'afficher.');
+                history.replaceState(null, '', location.pathname + location.search);
+                return false;
+            }
+            readOnly = true;
+            document.body.classList.add('read-only');
+            cursor.visible = false;
+            city.tiles.forEach(([gx, gz, type, seed]) => buildTile(gx, gz, type, true, seed));
+            budget = city.budget;
+            updateUI();
+            return true;
+        }
+
+        function leaveSharedCity() {
+            history.replaceState(null, '', location.pathname + location.search);
+            location.reload();
+        }
+
+        // Lien de partage ouvert dans un onglet où le jeu tourne déjà
+        window.addEventListener('hashchange', () => location.reload());
+
         // --- GÉNÉRATION DE LA VILLE DE DÉPART ---
         function initStarterCity() {
             // Routes principales en croix et boucle
@@ -706,7 +816,7 @@
 
         // Revenus passifs des impôts toutes les 5 secondes
         setInterval(() => {
-            if (population > 0) {
+            if (population > 0 && !readOnly) {
                 budget += Math.floor(population * 0.5);
                 updateUI();
                 saveCity();
@@ -727,7 +837,7 @@
             renderer.setSize(window.innerWidth, window.innerHeight);
         });
 
-        if (!loadCity()) initStarterCity();
+        if (!loadSharedCity() && !loadCity()) initStarterCity();
         animate();
     </script>
 </body>

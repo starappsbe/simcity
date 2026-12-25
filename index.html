@@ -37,6 +37,12 @@
             justify-content: space-between;
             gap: 20px;
         }
+        #new-city {
+            width: 100%;
+            margin-top: 8px;
+            padding: 6px 10px;
+            font-size: 12px;
+        }
         #toolbar {
             position: absolute;
             bottom: 20px;
@@ -88,6 +94,7 @@
         <h1>SimCity 3D</h1>
         <div class="stat"><span>💰 Budget :</span> <strong id="budget">5000 $</strong></div>
         <div class="stat"><span>👥 Population :</span> <strong id="pop">0</strong></div>
+        <button id="new-city" onclick="newCity()">🔄 Nouvelle ville</button>
     </div>
 
     <div id="controls-hint">
@@ -117,6 +124,7 @@
         // Structures de données
         const grid = Array(GRID_SIZE).fill(null).map(() => Array(GRID_SIZE).fill(null));
         const meshes = Array(GRID_SIZE).fill(null).map(() => Array(GRID_SIZE).fill(null));
+        const seeds = Array(GRID_SIZE).fill(null).map(() => Array(GRID_SIZE).fill(null)); // apparence de chaque case
         const cars = [];
         const pedestrians = [];
 
@@ -197,8 +205,59 @@
             return null;
         }
 
+        // --- TROTTOIRS ---
+        const SIDEWALK_WIDTH = 0.4;
+        const sidewalkMat = new THREE.MeshLambertMaterial({ color: 0x999999 });
+        const sidewalkGeoX = new THREE.BoxGeometry(TILE_SIZE, 0.15, SIDEWALK_WIDTH);
+        const sidewalkGeoZ = new THREE.BoxGeometry(SIDEWALK_WIDTH, 0.15, TILE_SIZE);
+        const sidewalkGeoCorner = new THREE.BoxGeometry(SIDEWALK_WIDTH, 0.15, SIDEWALK_WIDTH);
+
+        function isRoad(gx, gz) {
+            return gx >= 0 && gx < GRID_SIZE && gz >= 0 && gz < GRID_SIZE && grid[gx][gz] === 'road';
+        }
+
+        // Un trottoir sur chaque côté sans route voisine, et un coin là où deux routes se croisent
+        function updateSidewalks(gx, gz) {
+            if (!isRoad(gx, gz) || !meshes[gx][gz]) return;
+            const group = meshes[gx][gz];
+            const old = group.getObjectByName('sidewalks');
+            if (old) group.remove(old);
+
+            const sidewalks = new THREE.Group();
+            sidewalks.name = 'sidewalks';
+            const edge = TILE_SIZE / 2 - SIDEWALK_WIDTH / 2;
+            const add = (geo, x, z) => {
+                const mesh = new THREE.Mesh(geo, sidewalkMat);
+                mesh.position.set(x, 0.075, z);
+                mesh.receiveShadow = true;
+                sidewalks.add(mesh);
+            };
+            for (const side of [-1, 1]) {
+                if (!isRoad(gx + side, gz)) add(sidewalkGeoZ, side * edge, 0);
+                if (!isRoad(gx, gz + side)) add(sidewalkGeoX, 0, side * edge);
+                for (const sideZ of [-1, 1]) {
+                    if (isRoad(gx + side, gz) && isRoad(gx, gz + sideZ)) add(sidewalkGeoCorner, side * edge, sideZ * edge);
+                }
+            }
+            group.add(sidewalks);
+        }
+
+        function updateSidewalksAround(gx, gz) {
+            for (const [dx, dz] of [[0,0], [1,0], [-1,0], [0,1], [0,-1]]) updateSidewalks(gx + dx, gz + dz);
+        }
+
         // --- CRÉATION DES BÂTIMENTS ---
-        function buildTile(gx, gz, type, free = false) {
+        // Suite pseudo-aléatoire : la même graine redonne la même apparence après rechargement
+        function seededRandom(seed) {
+            return () => {
+                seed = (seed + 0x6D2B79F5) | 0;
+                let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+                t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+            };
+        }
+
+        function buildTile(gx, gz, type, free = false, seed = Math.floor(Math.random() * 2 ** 31)) {
             if (grid[gx][gz] !== null) return;
             if (!free && budget < currentCost) return;
 
@@ -208,6 +267,8 @@
             }
 
             grid[gx][gz] = type;
+            seeds[gx][gz] = seed;
+            const random = seededRandom(seed);
             const pos = gridToWorld(gx, gz);
             const group = new THREE.Group();
             group.position.set(pos.x, 0, pos.z);
@@ -220,13 +281,6 @@
                 road.receiveShadow = true;
                 group.add(road);
 
-                // Trottoirs
-                const sideGeo = new THREE.BoxGeometry(TILE_SIZE, 0.15, 0.4);
-                const sideMat = new THREE.MeshLambertMaterial({ color: 0x999999 });
-                const s1 = new THREE.Mesh(sideGeo, sideMat); s1.position.set(0, 0.075, TILE_SIZE/2 - 0.2);
-                const s2 = new THREE.Mesh(sideGeo, sideMat); s2.position.set(0, 0.075, -TILE_SIZE/2 + 0.2);
-                group.add(s1, s2);
-
                 // Faire apparaître une voiture ou un piéton aléatoirement
                 if (Math.random() < 0.35 && cars.length < 25) spawnCar(gx, gz);
                 if (Math.random() < 0.5 && pedestrians.length < 40) spawnPedestrian(gx, gz);
@@ -234,7 +288,7 @@
             } else if (type === 'house') {
                 const body = new THREE.Mesh(
                     new THREE.BoxGeometry(2.4, 2, 2.4),
-                    new THREE.MeshLambertMaterial({ color: Math.random() > 0.5 ? 0xf5deb3 : 0xffcccb })
+                    new THREE.MeshLambertMaterial({ color: random() > 0.5 ? 0xf5deb3 : 0xffcccb })
                 );
                 body.position.y = 1;
                 body.castShadow = true;
@@ -252,7 +306,7 @@
                 population += 10;
 
             } else if (type === 'building') {
-                const height = 5 + Math.random() * 7;
+                const height = 5 + random() * 7;
                 const body = new THREE.Mesh(
                     new THREE.BoxGeometry(2.8, height, 2.8),
                     new THREE.MeshLambertMaterial({ color: 0x607d8b })
@@ -278,14 +332,16 @@
                     leaves.position.y = 1.4;
                     leaves.castShadow = true;
                     tree.add(trunk, leaves);
-                    tree.position.set((Math.random() - 0.5) * 2.2, 0, (Math.random() - 0.5) * 2.2);
+                    tree.position.set((random() - 0.5) * 2.2, 0, (random() - 0.5) * 2.2);
                     group.add(tree);
                 }
             }
 
             scene.add(group);
             meshes[gx][gz] = group;
+            updateSidewalksAround(gx, gz);
             updateUI();
+            if (!free) saveCity();
         }
 
         function bulldozeTile(gx, gz) {
@@ -298,7 +354,10 @@
             scene.remove(meshes[gx][gz]);
             meshes[gx][gz] = null;
             grid[gx][gz] = null;
+            seeds[gx][gz] = null;
+            updateSidewalksAround(gx, gz);
             updateUI();
+            saveCity();
         }
 
         // --- VOITURES & PIÉTONS ---
@@ -462,6 +521,47 @@
             document.getElementById('pop').innerText = population;
         }
 
+        // --- SAUVEGARDE (dans le navigateur) ---
+        const SAVE_KEY = 'mini-simcity-3d';
+        const TILE_TYPES = ['road', 'house', 'building', 'park'];
+
+        function saveCity() {
+            const tiles = [];
+            grid.forEach((column, gx) => column.forEach((type, gz) => {
+                if (type) tiles.push([gx, gz, type, seeds[gx][gz]]);
+            }));
+            try {
+                localStorage.setItem(SAVE_KEY, JSON.stringify({ version: 1, budget, tiles }));
+            } catch (err) {
+                console.warn('Sauvegarde impossible :', err);
+            }
+        }
+
+        // Renvoie false s'il n'y a pas de sauvegarde valide
+        function loadCity() {
+            try {
+                const save = JSON.parse(localStorage.getItem(SAVE_KEY));
+                if (!save || save.version !== 1 || !Number.isFinite(save.budget) || !Array.isArray(save.tiles)) return false;
+                const valid = save.tiles.every(t => Array.isArray(t)
+                    && [t[0], t[1]].every(n => Number.isInteger(n) && n >= 0 && n < GRID_SIZE)
+                    && TILE_TYPES.includes(t[2]) && Number.isInteger(t[3]));
+                if (!valid) return false;
+                save.tiles.forEach(([gx, gz, type, seed]) => buildTile(gx, gz, type, true, seed));
+                budget = save.budget;
+                updateUI();
+                return true;
+            } catch (err) {
+                console.warn('Sauvegarde illisible :', err);
+                return false;
+            }
+        }
+
+        function newCity() {
+            if (!confirm('Effacer la ville actuelle et recommencer ?')) return;
+            try { localStorage.removeItem(SAVE_KEY); } catch (err) { /* stockage indisponible */ }
+            location.reload();
+        }
+
         // --- GÉNÉRATION DE LA VILLE DE DÉPART ---
         function initStarterCity() {
             // Routes principales en croix et boucle
@@ -486,6 +586,7 @@
             if (population > 0) {
                 budget += Math.floor(population * 0.5);
                 updateUI();
+                saveCity();
             }
         }, 5000);
 
@@ -503,7 +604,7 @@
             renderer.setSize(window.innerWidth, window.innerHeight);
         });
 
-        initStarterCity();
+        if (!loadCity()) initStarterCity();
         animate();
     </script>
 </body>

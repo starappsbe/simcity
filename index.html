@@ -355,7 +355,10 @@
             meshes[gx][gz] = null;
             grid[gx][gz] = null;
             seeds[gx][gz] = null;
-            if (type === 'road') removeCarsOn(gx, gz);
+            if (type === 'road') {
+                removeCarsOn(gx, gz);
+                removePedestriansOn(gx, gz);
+            }
             updateSidewalksAround(gx, gz);
             updateUI();
             saveCity();
@@ -438,7 +441,10 @@
                 const next = car.at.slot === car.exit
                     ? slotOutside(car.at)
                     : { ...car.at, slot: (car.at.slot + 1) % 4 };
-                if (occupiedSlots.has(slotKey(next))) {
+                const lane = carLane(car.at, next);
+                const pedestrianCrossing = lane !== null && pedestrians.some(
+                    ped => pedestrianLane(ped, ped.mesh.position.x, ped.mesh.position.z) === lane);
+                if (pedestrianCrossing || occupiedSlots.has(slotKey(next))) {
                     car.velocity = 0;
                     // Bloquée depuis longtemps : essayer une autre sortie
                     if (++car.waiting > 120) {
@@ -467,46 +473,115 @@
                 car.at = car.next;
                 car.next = null;
             } else {
-                position.x += (dx / dist) * car.velocity;
-                position.z += (dz / dist) * car.velocity;
                 // Tourner progressivement, par le plus court chemin
-                const turn = Math.atan2(dx, dz) - car.mesh.rotation.y;
-                car.mesh.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * 0.15;
+                const angle = Math.atan2(dx, dz) - car.mesh.rotation.y;
+                const turn = Math.atan2(Math.sin(angle), Math.cos(angle));
+                car.mesh.rotation.y += turn * 0.15;
+                // N'avancer qu'une fois alignée, pour ne pas déborder sur les piétons
+                if (Math.abs(turn) < 0.15) {
+                    position.x += (dx / dist) * car.velocity;
+                    position.z += (dz / dist) * car.velocity;
+                }
             }
+        }
+
+        // Les piétons vont d'un coin de case à l'autre par les trottoirs (sx, sz : coin, -1 ou 1).
+        // Ils ne sont sur la chaussée que pour traverser, une voie à la fois.
+        const PEDESTRIAN_OFFSET = TILE_SIZE / 2 - SIDEWALK_WIDTH / 2;
+
+        function cornerToWorld(c) {
+            const pos = gridToWorld(c.gx, c.gz);
+            return { x: pos.x + c.sx * PEDESTRIAN_OFFSET, z: pos.z + c.sz * PEDESTRIAN_OFFSET };
         }
 
         function spawnPedestrian(gx, gz) {
-            const ped = new THREE.Mesh(
+            const mesh = new THREE.Mesh(
                 new THREE.CylinderGeometry(0.15, 0.15, 0.7),
                 new THREE.MeshLambertMaterial({ color: Math.random() * 0xffffff })
             );
-            const pos = gridToWorld(gx, gz);
-            ped.position.set(pos.x + 1.4, 0.45, pos.z + 1.4);
-            scene.add(ped);
-
-            pedestrians.push({
-                mesh: ped,
-                gx: gx, gz: gz,
-                targetGx: gx, targetGz: gz,
-                offset: (Math.random() > 0.5 ? 1.5 : -1.5),
-                speed: 0.015 + Math.random() * 0.01
-            });
+            const at = { gx, gz, sx: Math.random() > 0.5 ? 1 : -1, sz: Math.random() > 0.5 ? 1 : -1 };
+            const pos = cornerToWorld(at);
+            mesh.position.set(pos.x, 0.5, pos.z);
+            scene.add(mesh);
+            pedestrians.push({ mesh, at, next: null, previous: null, speed: 0.015 + Math.random() * 0.01 });
         }
 
-        function getNextRoad(gx, gz, currentGx, currentGz) {
-            const dirs = [[1,0], [-1,0], [0,1], [0,-1]];
-            const valid = [];
-            for (let [dx, dz] of dirs) {
-                const nx = gx + dx, nz = gz + dz;
-                if (nx >= 0 && nx < GRID_SIZE && nz >= 0 && nz < GRID_SIZE && grid[nx][nz] === 'road') {
-                    valid.push({ gx: nx, gz: nz });
-                }
+        function removePedestriansOn(gx, gz) {
+            for (let i = pedestrians.length - 1; i >= 0; i--) {
+                const ped = pedestrians[i];
+                if (![ped.at, ped.next].some(c => c && c.gx === gx && c.gz === gz)) continue;
+                scene.remove(ped.mesh);
+                pedestrians.splice(i, 1);
             }
-            if (valid.length === 0) return { gx, gz };
-            // Éviter le demi-tour si d'autres routes existent
-            const forward = valid.filter(v => !(v.gx === currentGx && v.gz === currentGz));
-            const pool = forward.length > 0 ? forward : valid;
-            return pool[Math.floor(Math.random() * pool.length)];
+        }
+
+        // Identifie une voie au passage entre deux cases voisines a et b (side : -1 ou 1)
+        function laneKey(a, b, side) {
+            return `${a.gx + b.gx},${a.gz + b.gz},${side}`;
+        }
+
+        // Voie franchie par une voiture qui passe de la case de `from` à celle de `to`, sinon null
+        function carLane(from, to) {
+            if (from.gx === to.gx && from.gz === to.gz) return null;
+            const slot = CAR_SLOTS[from.slot];
+            return laneKey(from, to, from.gx === to.gx ? slot.x : slot.z);
+        }
+
+        // Voie sur laquelle se trouverait le piéton à la position (x, z), ou null s'il est à l'abri
+        function pedestrianLane(ped, x, z) {
+            const { at, next } = ped;
+            if (!next || at.gx !== next.gx || at.gz !== next.gz) return null;
+            const alongX = at.sx !== next.sx;
+            const beyond = { gx: at.gx + (alongX ? 0 : at.sx), gz: at.gz + (alongX ? at.sz : 0) };
+            if (!isRoad(beyond.gx, beyond.gz)) return null;
+            const center = gridToWorld(at.gx, at.gz);
+            const lateral = alongX ? x - center.x : z - center.z;
+            if (Math.abs(lateral) < 0.1 || Math.abs(lateral) > 1.45) return null;
+            return laneKey(at, beyond, Math.sign(lateral));
+        }
+
+        function chooseNextCorner(ped) {
+            const { gx, gz, sx, sz } = ped.at;
+            const same = (a, b) => b && a.gx === b.gx && a.gz === b.gz && a.sx === b.sx && a.sz === b.sz;
+            const openX = isRoad(gx + sx, gz), openZ = isRoad(gx, gz + sz);
+            const options = [
+                { corner: { gx, gz, sx: -sx, sz }, crossing: openZ },
+                { corner: { gx, gz, sx, sz: -sz }, crossing: openX }
+            ];
+            if (openX) options.push({ corner: { gx: gx + sx, gz, sx: -sx, sz }, crossing: false });
+            if (openZ) options.push({ corner: { gx, gz: gz + sz, sx, sz: -sz }, crossing: false });
+
+            const forward = options.filter(o => !same(o.corner, ped.previous));
+            // Rester sur le trottoir la plupart du temps
+            const sidewalk = forward.filter(o => !o.crossing);
+            const pool = sidewalk.length > 0 && Math.random() > 0.25 ? sidewalk : forward;
+            return pool[Math.floor(Math.random() * pool.length)].corner;
+        }
+
+        function updatePedestrian(ped) {
+            if (!ped.next) ped.next = chooseNextCorner(ped);
+            const target = cornerToWorld(ped.next);
+            const position = ped.mesh.position;
+            const dx = target.x - position.x;
+            const dz = target.z - position.z;
+            const dist = Math.hypot(dx, dz);
+
+            if (dist <= ped.speed) {
+                position.x = target.x;
+                position.z = target.z;
+                ped.previous = ped.at;
+                ped.at = ped.next;
+                ped.next = null;
+                return;
+            }
+            const x = position.x + (dx / dist) * ped.speed;
+            const z = position.z + (dz / dist) * ped.speed;
+            // Avant de s'engager sur une voie, laisser finir la voiture qui y passe
+            const lane = pedestrianLane(ped, x, z);
+            if (lane && lane !== pedestrianLane(ped, position.x, position.z)
+                && cars.some(car => car.next && carLane(car.at, car.next) === lane)) return;
+            position.x = x;
+            position.z = z;
         }
 
         function updateEntities() {
@@ -514,31 +589,7 @@
             cars.forEach(updateCar);
 
             // Mise à jour des piétons
-            pedestrians.forEach(ped => {
-                if (grid[ped.gx][ped.gz] !== 'road') {
-                    ped.mesh.visible = false;
-                    return;
-                }
-                ped.mesh.visible = true;
-                const targetWorld = gridToWorld(ped.targetGx, ped.targetGz);
-                const tx = targetWorld.x + ped.offset;
-                const tz = targetWorld.z + ped.offset;
-                const dx = tx - ped.mesh.position.x;
-                const dz = tz - ped.mesh.position.z;
-                const dist = Math.hypot(dx, dz);
-
-                if (dist < 0.1) {
-                    const prevGx = ped.gx, prevGz = ped.gz;
-                    ped.gx = ped.targetGx;
-                    ped.gz = ped.targetGz;
-                    const next = getNextRoad(ped.gx, ped.gz, prevGx, prevGz);
-                    ped.targetGx = next.gx;
-                    ped.targetGz = next.gz;
-                } else {
-                    ped.mesh.position.x += (dx / dist) * ped.speed;
-                    ped.mesh.position.z += (dz / dist) * ped.speed;
-                }
-            });
+            pedestrians.forEach(updatePedestrian);
         }
 
         // --- INTERACTION SOURIS ---
